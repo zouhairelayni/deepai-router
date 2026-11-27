@@ -2,6 +2,10 @@
 
 A standalone server that connects OpenCode to your DeepAI account with a web dashboard for pairing and authorization management.
 
+[![GitHub](https://img.shields.io/github/license/zouhairelayni/deepai-router)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-18%2B-green)](https://nodejs.org)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Android%20%7C%20Termux-blue)](https://github.com/zouhairelayni/deepai-router)
+
 ## Architecture
 
 ```
@@ -28,7 +32,7 @@ A standalone server that connects OpenCode to your DeepAI account with a web das
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                          OpenCode                                    │
-│  - Configured: baseURL=http://127.0.0.1:41200/v1                    │
+│  - Auto-configured: baseURL=http://127.0.0.1:41200/v1               │
 │  - 28 DeepAI models with deepai/ prefix                             │
 │  - Default: deepai/deepseek-v4.1-flash                              │
 └─────────────────────────────────────────────────────────────────────┘
@@ -36,66 +40,86 @@ A standalone server that connects OpenCode to your DeepAI account with a web das
 
 ## Quick Start
 
+### One-Line Install (Recommended)
+
 ```bash
-# Start the router
-/mnt/deepai-router/deepai-router start
+git clone https://github.com/zouhairelayni/deepai-router.git
+cd deepai-router
+./install.sh
+```
 
-# Check status
-/mnt/deepai-router/deepai-router status
+Then start and use:
 
-# View logs
-/mnt/deepai-router/deepai-router logs
+```bash
+# Start the router (auto-configures OpenCode)
+deepai-router start
 
-# Stop the router
-/mnt/deepai-router/deepai-router stop
+# Open dashboard to pair your account
+# http://127.0.0.1:41200
+
+# Use OpenCode normally
+opencode run --model deepai/deepseek-v4.1-flash "Hello"
+```
+
+### Manual Install
+
+```bash
+git clone https://github.com/zouhairelayni/deepai-router.git
+cd deepai-router
+npm install
+# Copy deepai-router to your PATH or use ./deepai-router directly
 ```
 
 ## Pairing Your DeepAI Account
 
-1. **Start the router**: `/mnt/deepai-router/deepai-router start`
+1. **Start the router**: `deepai-router start`
 2. **Open the dashboard**: http://127.0.0.1:41200
-3. **Click "Generate Pairing Link"** - this creates a one-time token
-4. **Open the pairing URL in your browser** - this authorizes the router
-5. **Done!** The router now has access to your DeepAI account
+3. **Click "Generate Pairing Link"** - creates a one-time token
+4. **Open the pairing URL in your browser** - authorizes the router
+5. **Done!** Router now has access to your DeepAI account
 
 ### Manual Pairing (CLI)
 ```bash
-/mnt/deepai-router/deepai-router pair
+deepai-router pair
 ```
 
-## OpenCode Configuration
+## Commands
 
-The router provides an OpenAI-compatible endpoint at:
-```
-http://127.0.0.1:41200/v1
-```
+| Command | Description |
+|---------|-------------|
+| `deepai-router start` | Start router (auto-configures OpenCode) |
+| `deepai-router stop` | Stop router (cleans up port) |
+| `deepai-router restart` | Restart router |
+| `deepai-router status` | Show status and health |
+| `deepai-router logs` | Follow logs |
+| `deepai-router pair` | Generate pairing link |
+| `deepai-router checkin` | Trigger manual check-in |
+| `deepai-router models` | List all 28 models |
+| `deepai-router-wake` | Termux wake-lock helper (Android) |
 
-OpenCode config (`~/.config/opencode/opencode.jsonc`):
+All commands work **from any directory** after installation.
+
+## OpenCode Integration
+
+The router auto-configures OpenCode on every `start`:
+
 ```json
+// ~/.config/opencode/opencode.jsonc (auto-updated)
 {
   "providers": {
     "deepai": {
-      "name": "DeepAI",
-      "env": ["DEEPAI_API_KEY"],
-      "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:41200/v1",
-        "apiKey": "{env:DEEPAI_API_KEY}"
-      },
-      "models": { ... }
+        "apiKey": "router_xxxxxxxxxxxxxxxxxxxx"
+      }
     }
   }
 }
 ```
 
-Set the API key to the router's transport token (shown after pairing):
-```bash
-export DEEPAI_API_KEY="router_xxxxxxxxxxxxxxxxxxxxxxxx"
-```
+Just run `opencode` normally - all 28 models available with `deepai/` prefix.
 
 ## Available Models (28)
-
-All DeepAI account models are accessible:
 
 **Free Models (0 theos):**
 - `deepai/glm-5.3-flash`
@@ -129,23 +153,10 @@ All DeepAI account models are accessible:
 - `deepai/claude-fable-5-2` (20 theos)
 - `deepai/gpt-6-astra` (50 theos, Responses API)
 
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| `deepai-router start` | Start the router |
-| `deepai-router stop` | Stop the router |
-| `deepai-router restart` | Restart the router |
-| `deepai-router status` | Show status and health |
-| `deepai-router logs` | Follow logs |
-| `deepai-router pair` | Generate pairing link |
-| `deepai-router checkin` | Trigger manual check-in |
-| `deepai-router models` | List available models |
-
 ## How It Works
 
 ### Authentication Flow
-1. **Pairing**: Dashboard generates a token → opens `/pair#token=...` in browser
+1. **Pairing**: Dashboard generates token → opens `/pair#token=...` in browser
 2. **Authorization**: User signs in on DeepAI → router receives token
 3. **Transport**: Router uses account's API key + lane headers for all requests
 
@@ -161,19 +172,51 @@ All DeepAI account models are accessible:
 - Check-in provides a nonce valid for ~600 seconds
 - Automatically retries on expiration before requests
 
+## Configuration
+
+### Environment Variables
+```bash
+export PORT=41200                    # Router port (default: 41200)
+export DEEPAI_API_ORIGIN=https://api.deepai.org
+export DEEPAI_APP_VERSION=0.3.52     # DeepAI app version for beacon
+export DEEPAI_ROUTER_DIR=/path/to/deepai-router
+export DEEPAI_CONFIG_DIR=$HOME/.deepai-router
+```
+
+### Config File (`~/.deepai-router/config.json`)
+```json
+{
+  "email": "your@email.com",
+  "paired": true,
+  "account": {
+    "apiKey": "your-deepai-api-key",
+    "username": "yourusername",
+    "isPro": false
+  },
+  "transport": {
+    "url": "http://127.0.0.1:41200",
+    "token": "router_xxxxxxxxxxxx",
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  "checkIn": { "nonce": "...", "seconds": 600, "at": "..." }
+}
+```
+
 ## Files
 
 ```
-/mnt/deepai-router/
-├── deepai-router          # Management script
+deepai-router/
+├── deepai-router          # Management script (installed to ~/.local/bin)
+├── install.sh             # Installation script
 ├── package.json           # Node dependencies
+├── README.md              # This file
 ├── src/
-│   ├── server.js          # Main server (Express + WS)
+│   ├── server.js          # Main server (Express + WebSocket)
 │   └── public/
-│       └── index.html     # Dashboard UI
-└── README.md
+│       └── index.html     # Dashboard UI with QR code pairing
+└── node_modules/
 
-/root/.deepai-router/
+~/.deepai-router/
 ├── config.json            # Persistent config (account, token, check-in)
 ├── router.pid             # Process ID
 └── router.log             # Logs
@@ -185,6 +228,16 @@ All DeepAI account models are accessible:
 - For background execution when screen off: `termux-wake-lock`
 - Binds to `127.0.0.1` only (no public exposure)
 
+### Termux Setup
+```bash
+# Keep router alive in background
+deepai-router-wake
+deepai-router start
+
+# Or add to ~/.bashrc for auto wake-lock
+echo "deepai-router-wake" >> ~/.bashrc
+```
+
 ## Troubleshooting
 
 **Router won't start:**
@@ -193,26 +246,33 @@ All DeepAI account models are accessible:
 lsof -i :41200
 
 # Check logs
-/mnt/deepai-router/deepai-router logs
+deepai-router logs
 ```
 
 **"Lane version unsupported" error:**
 - The router uses DeepAI app version 0.3.52
-- Update `APP_VERSION` env var if DeepAI updates
+- Update `DEEPAI_APP_VERSION` env var if DeepAI updates
 
 **Check-in failures:**
 ```bash
 # Manual check-in
-/mnt/deepai-router/deepai-router checkin
+deepai-router checkin
 
 # Or restart router to force fresh check-in
-/mnt/deepai-router/deepai-router restart
+deepai-router restart
 ```
 
 **Models not loading:**
 ```bash
 # List models via CLI
-/mnt/deepai-router/deepai-router models
+deepai-router models
+```
+
+**Port already in use:**
+```bash
+# Force cleanup
+lsof -ti :41200 | xargs -r kill -9
+deepai-router start
 ```
 
 ## Testing
@@ -225,5 +285,25 @@ curl -X POST http://127.0.0.1:41200/v1/chat/completions \
   -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'
 
 # Test via OpenCode
-/root/.opencode/bin/opencode run --model deepai/deepseek-v4.1-flash "Reply with exactly: DEEPAI CONNECTION OK"
+opencode run --model deepai/deepseek-v4.1-flash "Reply with exactly: DEEPAI CONNECTION OK"
 ```
+
+## Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Commit your changes
+4. Push to the branch
+5. Open a Pull Request
+
+## License
+
+MIT License - see LICENSE file for details.
+
+## Author
+
+**zouhairelayni** - [GitHub](https://github.com/zouhairelayni)
+
+---
+
+**Note**: This project is not affiliated with DeepAI. It's a community-built router for connecting OpenCode to DeepAI accounts.
