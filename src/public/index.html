@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DeepAI Router Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; min-height: 100vh; padding: 20px; }
+    .container { max-width: 800px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 40px; }
+    h1 { font-size: 2.5rem; font-weight: 700; background: linear-gradient(135deg, #3b82f6, #8b5cf6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 8px; }
+    .subtitle { color: #94a3b8; font-size: 1.1rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; margin-bottom: 24px; }
+    .card h2 { font-size: 1.25rem; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+    .status { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 9999px; font-size: 0.875rem; font-weight: 500; }
+    .status.paired { background: #064e3b; color: #10b981; }
+    .status.unpaired { background: #7f1d1d; color: #f87171; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px; }
+    .info-item { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
+    .info-label { font-size: 0.75rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+    .info-value { font-size: 1rem; font-weight: 500; word-break: break-all; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px; border: none; border-radius: 10px; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+    .btn-primary { background: linear-gradient(135deg, #3b82f6, #2563eb); color: white; }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.4); }
+    .btn-secondary { background: #334155; color: #e2e8f0; }
+    .btn-secondary:hover { background: #475569; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+    .qr-container { text-align: center; margin: 20px 0; }
+    .qr-code { max-width: 280px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); }
+    .token-display { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-family: 'Monaco', 'Menlo', monospace; font-size: 0.875rem; word-break: break-all; margin: 16px 0; }
+    .models-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-top: 16px; }
+    .model-tag { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; font-size: 0.8rem; text-align: center; transition: all 0.2s; }
+    .model-tag:hover { border-color: #3b82f6; background: #1e3a5f; }
+    .model-tag.premier { border-color: #f59e0b; }
+    .model-tag.premier:hover { background: #422006; }
+    .hidden { display: none !important; }
+    .spinner { width: 20px; height: 20px; border: 2px solid #334155; border-top-color: #3b82f6; border-radius: 50%; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .log { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-family: monospace; font-size: 0.8rem; max-height: 300px; overflow-y: auto; color: #94a3b8; }
+    .log-entry { margin: 4px 0; }
+    .log-entry.error { color: #f87171; }
+    .log-entry.success { color: #10b981; }
+    .log-entry.info { color: #3b82f6; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>DeepAI Router</h1>
+      <p class="subtitle">Connect OpenCode to your DeepAI account</p>
+    </header>
+
+    <div class="card">
+      <h2>🔗 Connection Status</h2>
+      <div class="status unpaired" id="statusBadge">
+        <span class="status-dot"></span>
+        <span id="statusText">Not Paired</span>
+      </div>
+      <div class="info-grid" id="infoGrid">
+        <div class="info-item">
+          <div class="info-label">Account</div>
+          <div class="info-value" id="accountInfo">—</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Models Available</div>
+          <div class="info-value" id="modelsCount">—</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Transport</div>
+          <div class="info-value" id="transportInfo">—</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">OpenCode Endpoint</div>
+          <div class="info-value"><code>http://127.0.0.1:41200/v1</code></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="pairSection">
+      <h2>📱 Pair Your Account</h2>
+      <p style="color: #94a3b8; margin-bottom: 20px;">
+        Click "Generate Pairing Link" to create a one-time token. Open the link in your browser to authorize the router with your DeepAI account.
+      </p>
+      <button class="btn btn-primary" id="pairBtn" onclick="generatePairing()">
+        <span id="pairBtnText">Generate Pairing Link</span>
+        <span class="spinner hidden" id="pairSpinner"></span>
+      </button>
+
+      <div class="qr-container hidden" id="qrSection">
+        <p style="color: #94a3b8; margin-bottom: 12px;">Scan with your phone or click the button below</p>
+        <img class="qr-code" id="qrCode" alt="Pairing QR Code">
+        <div style="margin-top: 16px;">
+          <button class="btn btn-secondary" onclick="openPairingUrl()">Open Pairing Link in Browser</button>
+        </div>
+        <div class="token-display" id="tokenDisplay"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🤖 Available Models (28)</h2>
+      <div class="models-list" id="modelsList"></div>
+    </div>
+
+    <div class="card">
+      <h2>📋 Activity Log</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = '';
+    let pairingUrl = '';
+
+    function log(message, type = 'info') {
+      const logEl = document.getElementById('log');
+      const entry = document.createElement('div');
+      entry.className = `log-entry ${type}`;
+      entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+      logEl.appendChild(entry);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    async function fetchHealth() {
+      try {
+        const res = await fetch('/health');
+        const data = await res.json();
+        updateStatus(data);
+      } catch (e) {
+        log('Failed to fetch health: ' + e.message, 'error');
+      }
+    }
+
+    function updateStatus(data) {
+      const badge = document.getElementById('statusBadge');
+      const text = document.getElementById('statusText');
+      const account = document.getElementById('accountInfo');
+      const models = document.getElementById('modelsCount');
+      const transport = document.getElementById('transportInfo');
+      const pairSection = document.getElementById('pairSection');
+
+      if (data.paired) {
+        badge.className = 'status paired';
+        text.textContent = 'Paired';
+        account.textContent = data.account || 'Connected';
+        pairSection.style.display = 'none';
+      } else {
+        badge.className = 'status unpaired';
+        text.textContent = 'Not Paired';
+        account.textContent = '—';
+        pairSection.style.display = 'block';
+      }
+      models.textContent = data.models || '—';
+      transport.textContent = data.transport ? 'Active' : 'Inactive';
+    }
+
+    async function generatePairing() {
+      const btn = document.getElementById('pairBtn');
+      const btnText = document.getElementById('pairBtnText');
+      const spinner = document.getElementById('pairSpinner');
+
+      btn.disabled = true;
+      btnText.textContent = 'Generating...';
+      spinner.classList.remove('hidden');
+
+      try {
+        const res = await fetch('/api/pair', { method: 'POST' });
+        const data = await res.json();
+
+        if (data.pairingUrl) {
+          pairingUrl = data.pairingUrl;
+          showQRCode(data.pairingUrl, data.token, data.qrCode);
+          log('Pairing link generated successfully', 'success');
+        } else {
+          log('Failed to generate pairing link', 'error');
+        }
+      } catch (e) {
+        log('Error: ' + e.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btnText.textContent = 'Regenerate Pairing Link';
+        spinner.classList.add('hidden');
+      }
+    }
+
+    function showQRCode(url, token, qrCodeDataUrl) {
+      document.getElementById('qrSection').classList.remove('hidden');
+      document.getElementById('qrCode').src = qrCodeDataUrl;
+      document.getElementById('tokenDisplay').textContent = token;
+      pairingUrl = url;
+    }
+
+    function openPairingUrl() {
+      if (pairingUrl) {
+        window.open(pairingUrl, '_blank');
+        log('Opened pairing link in new tab', 'info');
+      }
+    }
+
+    async function loadModels() {
+      try {
+        const res = await fetch('/v1/models', {
+          headers: { 'Authorization': 'Bearer dummy' } // Just to trigger auth check
+        });
+        // We can't actually fetch without valid token, so use hardcoded list
+        renderModels();
+      } catch (e) {
+        renderModels();
+      }
+    }
+
+    function renderModels() {
+      const models = [
+        { id: 'glm-5.3-flash', premier: false },
+        { id: 'deepseek-v4.1-flash', premier: false },
+        { id: 'mimo-2.6-flash', premier: false },
+        { id: 'qwen-3.8-flash', premier: false },
+        { id: 'minimax-m3.1-flash', premier: false },
+        { id: 'muse-ember', premier: false },
+        { id: 'solar-mini-4', premier: false },
+        { id: 'gpt-6-luna', premier: false },
+        { id: 'claude-haiku-5-5', premier: false },
+        { id: 'mimo-2.6-pro', premier: false },
+        { id: 'glyph-cluster', premier: false },
+        { id: 'deepai-cyber', premier: false },
+        { id: 'minimax-m3', premier: true },
+        { id: 'gpt-6.1-sol', premier: true },
+        { id: 'gemini-4-argon', premier: true },
+        { id: 'glm-5.3', premier: true },
+        { id: 'kimi-k3', premier: true },
+        { id: 'kimi-k3.1-pro', premier: true },
+        { id: 'gpt-6.1-terra', premier: true },
+        { id: 'muse-spark-1.3', premier: true },
+        { id: 'gemini-4-hydrogen', premier: true },
+        { id: 'gemini-4-carbon', premier: true },
+        { id: 'claude-sonnet-5-5', premier: true },
+        { id: 'claude-opus-5-5', premier: true },
+        { id: 'muse-wonder', premier: true },
+        { id: 'qwen-3.8-max-prime', premier: true },
+        { id: 'claude-fable-5-2', premier: true },
+        { id: 'gpt-6-astra', premier: true }
+      ];
+
+      const container = document.getElementById('modelsList');
+      container.innerHTML = models.map(m =>
+        `<div class="model-tag ${m.premier ? 'premier' : ''}">deepai/${m.id}${m.premier ? ' ⭐' : ''}</div>`
+      ).join('');
+    }
+
+    // Initial load
+    fetchHealth();
+    loadModels();
+
+    // Poll for status updates
+    setInterval(fetchHealth, 5000);
+  </script>
+</body>
+</html>

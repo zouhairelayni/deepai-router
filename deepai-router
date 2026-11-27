@@ -1,0 +1,175 @@
+#!/bin/bash
+# DeepAI Router - Standalone management script
+
+set -euo pipefail
+
+# Resolve paths dynamically
+ROUTER_DIR="${DEEPAI_ROUTER_DIR:-/mnt/deepai-router}"
+CONFIG_DIR="${DEEPAI_CONFIG_DIR:-$HOME/.deepai-router}"
+PID_FILE="${CONFIG_DIR}/router.pid"
+LOG_FILE="${CONFIG_DIR}/router.log"
+PORT="${PORT:-41200}"
+
+mkdir -p "${CONFIG_DIR}"
+
+start() {
+    if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
+        echo "Router already running (PID: $(cat "${PID_FILE}"))"
+        return 0
+    fi
+
+    # Auto-configure OpenCode if config exists
+    OPENCODE_CONFIG="$HOME/.config/opencode/opencode.jsonc"
+    if [[ -f "$OPENCODE_CONFIG" ]] && [[ -f "${CONFIG_DIR}/config.json" ]]; then
+        TOKEN=$(cat "${CONFIG_DIR}/config.json" | python3 -c "
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print(d.get('transport', {}).get('token', ''))
+except:
+    pass
+" 2>/dev/null)
+        if [[ -n "$TOKEN" ]]; then
+            python3 -c "
+import json
+with open('$OPENCODE_CONFIG', 'r') as f:
+    config = json.load(f)
+if 'deepai' in config.get('providers', {}):
+    config['providers']['deepai']['settings']['baseURL'] = 'http://127.0.0.1:41200/v1'
+    config['providers']['deepai']['settings']['apiKey'] = '$TOKEN'
+    with open('$OPENCODE_CONFIG', 'w') as f:
+        json.dump(config, f, indent=2)
+    print('OpenCode auto-configured with DeepAI router')
+" 2>/dev/null
+        fi
+    fi
+
+    echo "Starting DeepAI Router..."
+    cd "${ROUTER_DIR}"
+    nohup node src/server.js >>"${LOG_FILE}" 2>&1 &
+    local pid=$!
+    echo "${pid}" > "${PID_FILE}"
+
+    # Wait for health endpoint
+    for i in {1..30}; do
+        if curl -fsS -m 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+            echo "Router started (PID: ${pid})"
+            echo "Dashboard: http://127.0.0.1:${PORT}"
+            echo "OpenCode endpoint: http://127.0.0.1:${PORT}/v1"
+            return 0
+        fi
+        sleep 1
+    done
+
+    echo "ERROR: Router failed to start"
+    cat "${LOG_FILE}"
+    return 1
+}
+
+stop() {
+    if [[ -f "${PID_FILE}" ]]; then
+        local pid=$(cat "${PID_FILE}")
+        if kill -0 "${pid}" 2>/dev/null; then
+            echo "Stopping router (PID: ${pid})..."
+            kill "${pid}"
+            # Wait for process to fully stop and release port
+            for i in {1..10}; do
+                if ! kill -0 "${pid}" 2>/dev/null; then
+                    break
+                fi
+                sleep 1
+            done
+            if kill -0 "${pid}" 2>/dev/null; then
+                kill -9 "${pid}"
+                sleep 1
+            fi
+        fi
+        # Ensure port is released
+        lsof -ti :${PORT} | xargs -r kill -9 2>/dev/null
+        sleep 1
+        rm -f "${PID_FILE}"
+        echo "Router stopped"
+    else
+        echo "Router not running"
+    fi
+}
+
+restart() {
+    stop
+    sleep 2
+    start
+}
+
+status() {
+    if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
+        echo "Router running (PID: $(cat "${PID_FILE}"))"
+        curl -fsS "http://127.0.0.1:${PORT}/health" 2>/dev/null | node -e '
+            let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+                try{
+                    const h=JSON.parse(d);
+                    console.log("Paired:", h.paired);
+                    console.log("Account:", h.account || "none");
+                    console.log("Models:", h.models);
+                    console.log("Transport:", h.transport?.url || "none");
+                }catch(e){console.log("Health check parse error")}
+            })'
+        return 0
+    else
+        echo "Router stopped"
+        return 1
+    fi
+}
+
+logs() {
+    if [[ -f "${LOG_FILE}" ]]; then
+        tail -f "${LOG_FILE}"
+    else
+        echo "No logs found"
+    fi
+}
+
+pair() {
+    echo "Generating pairing link..."
+    curl -s -X POST "http://127.0.0.1:${PORT}/api/pair" | node -e '
+        let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+            try{
+                const r=JSON.parse(d);
+                console.log("Pairing URL:", r.pairingUrl);
+                console.log("Token:", r.token);
+                console.log("");
+                console.log("Open this URL in your browser to authorize:");
+                console.log(r.pairingUrl);
+            }catch(e){console.log("Error:", e.message)}
+        })'
+}
+
+checkin() {
+    echo "Performing manual check-in..."
+    curl -s -X POST "http://127.0.0.1:${PORT}/v1/chat/completions" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $(cat ${CONFIG_DIR}/config.json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).transport.token)}catch(e){}})')" \
+        -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"test"}],"max_tokens":1}' >/dev/null 2>&1 && echo "Check-in triggered" || echo "Check-in failed"
+}
+
+models() {
+    curl -s -H "Authorization: Bearer $(cat ${CONFIG_DIR}/config.json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).transport.token)}catch(e){}})')" \
+        "http://127.0.0.1:${PORT}/v1/models" | node -e '
+        let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+            try{
+                const r=JSON.parse(d);
+                r.data.forEach(m => console.log(m.id));
+            }catch(e){console.log("Error:", e.message)}
+        })'
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) restart ;;
+    status) status ;;
+    logs) logs ;;
+    pair) pair ;;
+    checkin) checkin ;;
+    models) models ;;
+    *) echo "Usage: $0 {start|stop|restart|status|logs|pair|checkin|models}"; exit 1 ;;
+esac

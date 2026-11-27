@@ -1,0 +1,17 @@
+{
+  "name": "deepai-router",
+  "version": "1.0.0",
+  "description": "DeepAI Router - Connects OpenCode to DeepAI account with web dashboard",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.17.0",
+    "qrcode": "^1.5.3",
+    "open": "^10.1.0"
+  }
+}

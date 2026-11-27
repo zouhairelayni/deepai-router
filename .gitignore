@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# Runtime data
+*.pid
+*.sock
+.DS_Store
+
+# Temporary files
+tmp/
+temp/
+.cache/
