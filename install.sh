@@ -90,6 +90,15 @@ cp "$REPO_DIR/deepai-router" "$INSTALL_DIR/deepai-router"
 chmod +x "$INSTALL_DIR/deepai-router"
 print_status "deepai-router installed to $INSTALL_DIR"
 
+# Install the shorter deepai command
+cat > "$INSTALL_DIR/deepai" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$(dirname "$0")/deepai-router" "$@"
+EOF
+chmod +x "$INSTALL_DIR/deepai"
+print_status "deepai command installed to $INSTALL_DIR"
+
 # 5. Add to PATH if not already there
 SHELL_RC=""
 if [[ -n "${ZSH_VERSION:-}" ]]; then
@@ -128,7 +137,7 @@ if [[ -n "${DISPLAY:-}" ]] || [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
 [Desktop Entry]
 Name=DeepAI Router
 Comment=Connect OpenCode to DeepAI account
-Exec=$INSTALL_DIR/deepai-router start
+Exec=$INSTALL_DIR/deepai start
 Terminal=true
 Type=Application
 Categories=Development;Network;
@@ -170,11 +179,10 @@ fi
 
 # 10. Verify installation
 print_info "Verifying installation..."
-if command -v deepai-router &> /dev/null; then
-    print_status "deepai-router command available globally"
-    deepai-router --version 2>/dev/null || deepai-router status 2>&1 | head -3
+if command -v deepai &> /dev/null; then
+    print_status "deepai command available globally"
 else
-    print_error "deepai-router not in PATH. Restart your shell or run: export PATH=\"\$PATH:$INSTALL_DIR\""
+    print_error "deepai not in PATH. Restart your shell or run: export PATH=\"\$PATH:$INSTALL_DIR\""
 fi
 
 # 11. Create default config if not exists
@@ -199,20 +207,20 @@ echo -e "${GREEN}╚════════════════════
 echo ""
 echo -e "${BLUE}Next Steps:${NC}"
 echo "  1. Restart your shell or run: ${YELLOW}source $SHELL_RC${NC}"
-echo "  2. Start the router:        ${YELLOW}deepai-router start${NC}"
+echo "  2. Start the router:        ${YELLOW}deepai start${NC}"
 echo "  3. Open dashboard:          ${YELLOW}http://127.0.0.1:41200${NC}"
 echo "  4. Click 'Generate Pairing Link' and authorize in browser"
 echo "  4. Use OpenCode normally:   ${YELLOW}opencode${NC}"
 echo ""
 echo -e "${BLUE}Available Commands:${NC}"
-echo "  ${YELLOW}deepai-router start${NC}     - Start the router"
-echo "  ${YELLOW}deepai-router stop${NC}      - Stop the router"
-echo "  ${YELLOW}deepai-router restart${NC}   - Restart the router"
-echo "  ${YELLOW}deepai-router status${NC}    - Show status"
-echo "  ${YELLOW}deepai-router logs${NC}      - Follow logs"
-echo "  ${YELLOW}deepai-router pair${NC}      - Generate pairing link"
-echo "  ${YELLOW}deepai-router checkin${NC}   - Manual check-in"
-echo "  ${YELLOW}deepai-router models${NC}    - List models"
+echo "  ${YELLOW}deepai start${NC}       - Start the router"
+echo "  ${YELLOW}deepai stop${NC}        - Stop the router"
+echo "  ${YELLOW}deepai restart${NC}     - Restart the router"
+echo "  ${YELLOW}deepai status${NC}      - Show status"
+echo "  ${YELLOW}deepai logs${NC}        - Follow logs"
+echo "  ${YELLOW}deepai pair${NC}        - Generate pairing link"
+echo "  ${YELLOW}deepai checkin${NC}     - Manual check-in"
+echo "  ${YELLOW}deepai models${NC}      - List models"
 echo ""
 echo -e "${BLUE}Config Directory:${NC} $CONFIG_DIR"
 echo -e "${BLUE}Log File:${NC} $CONFIG_DIR/router.log"
