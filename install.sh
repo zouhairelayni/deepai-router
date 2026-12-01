@@ -11,7 +11,8 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-REPO_DIR="/mnt/deepai-router"
+# The folder this script lives in (works from any location)
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 INSTALL_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.deepai-router"
 DESKTOP_FILE_DIR="$HOME/.local/share/applications"
@@ -46,12 +47,20 @@ print_info "Checking prerequisites..."
 
 # Check Node.js
 if ! command -v node &> /dev/null; then
-    print_error "Node.js not found. Please install Node.js 18+ first."
+    print_error "Node.js not found. Please install Node.js 20.3+ first."
     echo "  On Debian/Ubuntu: apt install nodejs npm"
     echo "  On Termux: pkg install nodejs"
     exit 1
 fi
 NODE_VERSION=$(node --version | sed 's/v//')
+NODE_MAJOR=${NODE_VERSION%%.*}
+NODE_MINOR=$(echo "${NODE_VERSION}" | cut -d. -f2)
+# The router needs AbortSignal.any (Node 20.3+)
+if (( NODE_MAJOR < 20 )) || (( NODE_MAJOR == 20 && NODE_MINOR < 3 )); then
+    print_error "Node.js ${NODE_VERSION} is too old. The router needs Node.js 20.3 or newer."
+    echo "  On Termux: pkg upgrade nodejs"
+    exit 1
+fi
 print_status "Node.js ${NODE_VERSION} found"
 
 # Check npm
@@ -71,7 +80,7 @@ fi
 # 2. Install Node dependencies
 print_info "Installing Node.js dependencies..."
 cd "$REPO_DIR"
-if npm install --production 2>&1 | tail -5; then
+if npm install --omit=dev 2>&1 | tail -5; then
     print_status "Dependencies installed"
 else
     print_error "Failed to install dependencies"
@@ -86,7 +95,8 @@ mkdir -p "$DESKTOP_FILE_DIR"
 
 # 4. Copy management script and make executable
 print_info "Installing deepai-router command..."
-cp "$REPO_DIR/deepai-router" "$INSTALL_DIR/deepai-router"
+# Bake this folder into the installed copy so the command works from anywhere
+sed "s|^    ROUTER_DIR=\"/mnt/deepai-router\"|    ROUTER_DIR=\"$REPO_DIR\"|" "$REPO_DIR/deepai-router" > "$INSTALL_DIR/deepai-router"
 chmod +x "$INSTALL_DIR/deepai-router"
 print_status "deepai-router installed to $INSTALL_DIR"
 
@@ -206,21 +216,21 @@ echo -e "${GREEN}║         Installation Complete!                             
 echo -e "${GREEN}╚══════════════════════════════════════════════════════════╝${NC}"
 echo ""
 echo -e "${BLUE}Next Steps:${NC}"
-echo "  1. Restart your shell or run: ${YELLOW}source $SHELL_RC${NC}"
-echo "  2. Start the router:        ${YELLOW}deepai start${NC}"
-echo "  3. Open dashboard:          ${YELLOW}http://127.0.0.1:41200${NC}"
-echo "  4. Click 'Generate Pairing Link' and authorize in browser"
-echo "  4. Use OpenCode normally:   ${YELLOW}opencode${NC}"
+echo -e "  1. Restart your shell or run: ${YELLOW}source $SHELL_RC${NC}"
+echo -e "  2. Start the router:        ${YELLOW}deepai start${NC}"
+echo -e "  3. Open dashboard:          ${YELLOW}http://127.0.0.1:41200${NC}"
+echo "  4. In Accounts, add your DeepAI username and API key"
+echo -e "  5. Use OpenCode normally:   ${YELLOW}opencode${NC}"
 echo ""
 echo -e "${BLUE}Available Commands:${NC}"
-echo "  ${YELLOW}deepai start${NC}       - Start the router"
-echo "  ${YELLOW}deepai stop${NC}        - Stop the router"
-echo "  ${YELLOW}deepai restart${NC}     - Restart the router"
-echo "  ${YELLOW}deepai status${NC}      - Show status"
-echo "  ${YELLOW}deepai logs${NC}        - Follow logs"
-echo "  ${YELLOW}deepai pair${NC}        - Generate pairing link"
-echo "  ${YELLOW}deepai checkin${NC}     - Manual check-in"
-echo "  ${YELLOW}deepai models${NC}      - List models"
+echo -e "  ${YELLOW}deepai start${NC}       - Start the router"
+echo -e "  ${YELLOW}deepai stop${NC}        - Stop the router"
+echo -e "  ${YELLOW}deepai restart${NC}     - Restart the router"
+echo -e "  ${YELLOW}deepai status${NC}      - Show status"
+echo -e "  ${YELLOW}deepai logs${NC}        - Follow logs"
+echo -e "  ${YELLOW}deepai pair${NC}        - Generate pairing link"
+echo -e "  ${YELLOW}deepai checkin${NC}     - Manual check-in"
+echo -e "  ${YELLOW}deepai models${NC}      - List models"
 echo ""
 echo -e "${BLUE}Config Directory:${NC} $CONFIG_DIR"
 echo -e "${BLUE}Log File:${NC} $CONFIG_DIR/router.log"

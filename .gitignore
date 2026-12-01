@@ -22,3 +22,8 @@ logs/
 tmp/
 temp/
 .cache/
+
+# Local backups
+*.backup
+src.backup/
+backups/

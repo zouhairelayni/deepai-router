@@ -3,57 +3,135 @@
 
 set -euo pipefail
 
-# Resolve paths dynamically
-ROUTER_DIR="${DEEPAI_ROUTER_DIR:-/mnt/deepai-router}"
+# Where the router code lives: next to this script if it is run from the repo, otherwise
+# DEEPAI_ROUTER_DIR, otherwise the path baked in by install.sh.
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd || true)"
+if [[ -n "${DEEPAI_ROUTER_DIR:-}" ]]; then
+    ROUTER_DIR="${DEEPAI_ROUTER_DIR}"
+elif [[ -n "${SELF_DIR}" && -f "${SELF_DIR}/src/server.js" ]]; then
+    ROUTER_DIR="${SELF_DIR}"
+else
+    ROUTER_DIR="/mnt/deepai-router"
+fi
 CONFIG_DIR="${DEEPAI_CONFIG_DIR:-$HOME/.deepai-router}"
 PID_FILE="${CONFIG_DIR}/router.pid"
 LOG_FILE="${CONFIG_DIR}/router.log"
+BACKUP_DIR="${CONFIG_DIR}/backups"
 PORT="${PORT:-41200}"
 
 mkdir -p "${CONFIG_DIR}"
 
+# ---------- helpers ----------
+
+pid_alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }
+
+file_pid() {
+    [[ -f "${PID_FILE}" ]] && cat "${PID_FILE}" 2>/dev/null || true
+}
+
+# true when OUR router answers on the port (never just "something is listening")
+router_answers() {
+    # (no "curl | grep -q": under pipefail grep exiting early can turn a match into a failure)
+    local out
+    out="$(curl -fsS -m 2 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)"
+    [[ "${out}" == *'"ok":true'* ]]
+}
+
+# PID of whatever listens on the port (lsof, then ss, then fuser)
+listener_pid() {
+    local p=""
+    if command -v lsof >/dev/null 2>&1; then
+        p="$(lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN -t 2>/dev/null | head -n1 || true)"
+    fi
+    if [[ -z "${p}" ]] && command -v ss >/dev/null 2>&1; then
+        p="$(ss -ltnp "sport = :${PORT}" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n1 || true)"
+    fi
+    if [[ -z "${p}" ]] && command -v fuser >/dev/null 2>&1; then
+        p="$(fuser -n tcp "${PORT}" 2>/dev/null | awk '{print $1}' || true)"
+    fi
+    echo "${p}"
+}
+
+stop_pid() {
+    local pid="$1"
+    pid_alive "${pid}" || return 0
+    kill "${pid}" 2>/dev/null || true
+    for _ in {1..10}; do
+        pid_alive "${pid}" || return 0
+        sleep 1
+    done
+    kill -9 "${pid}" 2>/dev/null || true
+    sleep 1
+}
+
+read_token() {
+    [[ -f "${CONFIG_DIR}/config.json" ]] || return 0
+    node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).transport.token||"")}catch(e){}})' < "${CONFIG_DIR}/config.json" 2>/dev/null || true
+}
+
+# Point OpenCode at the router (values passed through the environment, never pasted into code)
+configure_opencode() {
+    local cfg="$HOME/.config/opencode/opencode.jsonc"
+    [[ -f "${cfg}" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local token
+    token="$(read_token)"
+    [[ -n "${token}" ]] || return 0
+    OPENCODE_CONFIG="${cfg}" ROUTER_TOKEN="${token}" ROUTER_PORT="${PORT}" python3 - <<'PY' 2>/dev/null || echo "Note: could not edit ${cfg} automatically (comments in the file?). Set baseURL/apiKey by hand."
+import json, os, shutil
+cfg = os.environ['OPENCODE_CONFIG']
+with open(cfg, 'r') as f:
+    config = json.load(f)
+prov = config.get('providers', {}).get('deepai')
+if prov is not None:
+    settings = prov.setdefault('settings', {})
+    base = 'http://127.0.0.1:%s/v1' % os.environ['ROUTER_PORT']
+    if settings.get('baseURL') != base or settings.get('apiKey') != os.environ['ROUTER_TOKEN']:
+        bak = cfg + '.router-backup'
+        if not os.path.exists(bak):
+            shutil.copyfile(cfg, bak)
+        settings['baseURL'] = base
+        settings['apiKey'] = os.environ['ROUTER_TOKEN']
+        with open(cfg, 'w') as f:
+            json.dump(config, f, indent=2)
+        print('OpenCode auto-configured with DeepAI router')
+PY
+}
+
+# ---------- commands ----------
+
 start() {
-    if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
-        echo "Router already running (PID: $(cat "${PID_FILE}"))"
+    local pid
+    pid="$(file_pid)"
+    if pid_alive "${pid}"; then
+        echo "Router already running (PID: ${pid})"
         return 0
     fi
 
-    # Auto-configure OpenCode if config exists
-    OPENCODE_CONFIG="$HOME/.config/opencode/opencode.jsonc"
-    if [[ -f "$OPENCODE_CONFIG" ]] && [[ -f "${CONFIG_DIR}/config.json" ]]; then
-        TOKEN=$(cat "${CONFIG_DIR}/config.json" | python3 -c "
-import json, sys
-try:
-    d = json.load(sys.stdin)
-    print(d.get('transport', {}).get('token', ''))
-except:
-    pass
-" 2>/dev/null)
-        if [[ -n "$TOKEN" ]]; then
-            python3 -c "
-import json
-with open('$OPENCODE_CONFIG', 'r') as f:
-    config = json.load(f)
-if 'deepai' in config.get('providers', {}):
-    config['providers']['deepai']['settings']['baseURL'] = 'http://127.0.0.1:41200/v1'
-    config['providers']['deepai']['settings']['apiKey'] = '$TOKEN'
-    with open('$OPENCODE_CONFIG', 'w') as f:
-        json.dump(config, f, indent=2)
-    print('OpenCode auto-configured with DeepAI router')
-" 2>/dev/null
-        fi
+    if router_answers; then
+        echo "A router is already answering on port ${PORT} (PID: $(listener_pid || true)), but it was not started by this script."
+        echo "Run '$0 stop' (or '$0 restart') to replace it."
+        return 1
     fi
 
-    echo "Starting DeepAI Router..."
-    cd "${ROUTER_DIR}"
-    nohup node src/server.js >>"${LOG_FILE}" 2>&1 &
-    local pid=$!
-    echo "${pid}" > "${PID_FILE}"
+    configure_opencode || true
 
-    # Wait for health endpoint
-    for i in {1..30}; do
-        if curl -fsS -m 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
-            echo "Router started (PID: ${pid})"
+    echo "Starting DeepAI Router..."
+    cd "${ROUTER_DIR}" || { echo "ERROR: router folder not found: ${ROUTER_DIR} (set DEEPAI_ROUTER_DIR)"; return 1; }
+    nohup node src/server.js >>"${LOG_FILE}" 2>&1 &
+    local newpid=$!
+    echo "${newpid}" > "${PID_FILE}"
+
+    # Success only when the process we started is alive AND answering
+    for _ in {1..30}; do
+        if ! pid_alive "${newpid}"; then
+            echo "ERROR: router exited right after starting. Last log lines:"
+            tail -n 25 "${LOG_FILE}"
+            rm -f "${PID_FILE}"
+            return 1
+        fi
+        if router_answers; then
+            echo "Router started (PID: ${newpid})"
             echo "Dashboard: http://127.0.0.1:${PORT}"
             echo "OpenCode endpoint: http://127.0.0.1:${PORT}/v1"
             return 0
@@ -61,33 +139,47 @@ if 'deepai' in config.get('providers', {}):
         sleep 1
     done
 
-    echo "ERROR: Router failed to start"
-    cat "${LOG_FILE}"
+    echo "ERROR: router did not answer within 30s. Last log lines:"
+    tail -n 25 "${LOG_FILE}"
     return 1
 }
 
 stop() {
-    if [[ -f "${PID_FILE}" ]]; then
-        local pid=$(cat "${PID_FILE}")
-        if kill -0 "${pid}" 2>/dev/null; then
-            echo "Stopping router (PID: ${pid})..."
-            kill "${pid}"
-            # Wait for process to fully stop and release port
-            for i in {1..10}; do
-                if ! kill -0 "${pid}" 2>/dev/null; then
-                    break
-                fi
-                sleep 1
-            done
-            if kill -0 "${pid}" 2>/dev/null; then
-                kill -9 "${pid}"
-                sleep 1
+    local stopped=0 pid
+    pid="$(file_pid)"
+    if pid_alive "${pid}"; then
+        echo "Stopping router (PID: ${pid})..."
+        stop_pid "${pid}"
+        stopped=1
+    fi
+    rm -f "${PID_FILE}"
+
+    # A router started by hand (no PID file) or left behind: stop it, but only if it IS our router
+    if router_answers; then
+        echo "Stopping a router that answers on port ${PORT} but was not started by this script..."
+        # 1) ask it to shut down (needs no lsof/ss; routers older than this version do not have it)
+        curl -fsS -m 3 -X POST -H "X-Deepai-Router-Cli: 1" "http://127.0.0.1:${PORT}/api/shutdown" >/dev/null 2>&1 || true
+        for _ in {1..10}; do
+            router_answers || break
+            sleep 1
+        done
+        # 2) otherwise find the process that owns the port
+        if router_answers; then
+            local lp
+            lp="$(listener_pid)"
+            if [[ -n "${lp}" ]]; then
+                echo "Stopping PID ${lp}..."
+                stop_pid "${lp}"
             fi
         fi
-        # Ensure port is released
-        lsof -ti :${PORT} | xargs -r kill -9 2>/dev/null
-        sleep 1
-        rm -f "${PID_FILE}"
+        if router_answers; then
+            echo "Could not stop it automatically. Stop it by hand, e.g.:  pkill -f 'node src/server.js'"
+            return 1
+        fi
+        stopped=1
+    fi
+
+    if [[ "${stopped}" -eq 1 ]]; then
         echo "Router stopped"
     else
         echo "Router not running"
@@ -101,10 +193,16 @@ restart() {
 }
 
 status() {
-    if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
-        echo "Router running (PID: $(cat "${PID_FILE}"))"
+    local pid
+    pid="$(file_pid)"
+    if router_answers; then
+        if pid_alive "${pid}"; then
+            echo "Router running (PID: ${pid})"
+        else
+            echo "Router running (not started by this script, PID: $(listener_pid || true))"
+        fi
         curl -fsS "http://127.0.0.1:${PORT}/health" 2>/dev/null | node -e '
-            let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+            let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{
                 try{
                     const h=JSON.parse(d);
                     console.log("Paired:", h.paired);
@@ -114,10 +212,9 @@ status() {
                 }catch(e){console.log("Health check parse error")}
             })'
         return 0
-    else
-        echo "Router stopped"
-        return 1
     fi
+    echo "Router stopped"
+    return 1
 }
 
 logs() {
@@ -131,7 +228,7 @@ logs() {
 pair() {
     echo "Generating pairing link..."
     curl -s -X POST "http://127.0.0.1:${PORT}/api/pair" | node -e '
-        let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+        let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{
             try{
                 const r=JSON.parse(d);
                 console.log("Pairing URL:", r.pairingUrl);
@@ -147,19 +244,47 @@ checkin() {
     echo "Performing manual check-in..."
     curl -s -X POST "http://127.0.0.1:${PORT}/v1/chat/completions" \
         -H "Content-Type: application/json" \
-        -H "Authorization: Bearer $(cat ${CONFIG_DIR}/config.json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).transport.token)}catch(e){}})')" \
+        -H "Authorization: Bearer $(read_token)" \
         -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"test"}],"max_tokens":1}' >/dev/null 2>&1 && echo "Check-in triggered" || echo "Check-in failed"
 }
 
 models() {
-    curl -s -H "Authorization: Bearer $(cat ${CONFIG_DIR}/config.json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{console.log(JSON.parse(d).transport.token)}catch(e){}})')" \
+    curl -s -H "Authorization: Bearer $(read_token)" \
         "http://127.0.0.1:${PORT}/v1/models" | node -e '
-        let d=""; process.stdin.on("data",c=>d+=c).on("end",()=>{
+        let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{
             try{
                 const r=JSON.parse(d);
                 r.data.forEach(m => console.log(m.id));
             }catch(e){console.log("Error:", e.message)}
         })'
+}
+
+# Put back the newest (or a named) config backup, e.g. after removing an account by mistake.
+# Backups are made automatically before every account removal/replacement.
+restore() {
+    if [[ ! -d "${BACKUP_DIR}" ]] || [[ -z "$(ls -1 "${BACKUP_DIR}" 2>/dev/null)" ]]; then
+        echo "No backups found in ${BACKUP_DIR}"
+        return 1
+    fi
+    local pick="${1:-}"
+    if [[ -z "${pick}" ]]; then
+        echo "Backups (newest last):"
+        ls -1 "${BACKUP_DIR}" | sed 's/^/  /'
+        pick="$(ls -1 "${BACKUP_DIR}" | tail -n1)"
+        echo ""
+        echo "Restoring the newest: ${pick}"
+    fi
+    local src="${BACKUP_DIR}/${pick##*/}"
+    [[ -f "${src}" ]] || { echo "Backup not found: ${src}"; return 1; }
+
+    local was_running=0
+    if router_answers; then was_running=1; stop; fi
+    # keep what is there now, in case this is the wrong one
+    [[ -f "${CONFIG_DIR}/config.json" ]] && cp "${CONFIG_DIR}/config.json" "${CONFIG_DIR}/config.json.before-restore"
+    cp "${src}" "${CONFIG_DIR}/config.json"
+    chmod 600 "${CONFIG_DIR}/config.json"
+    echo "Restored ${pick}"
+    if [[ "${was_running}" -eq 1 ]]; then start; fi
 }
 
 case "${1:-}" in
@@ -171,5 +296,6 @@ case "${1:-}" in
     pair) pair ;;
     checkin) checkin ;;
     models) models ;;
-    *) echo "Usage: $0 {start|stop|restart|status|logs|pair|checkin|models}"; exit 1 ;;
+    restore) restore "${2:-}" ;;
+    *) echo "Usage: $0 {start|stop|restart|status|logs|pair|checkin|models|restore [backup-file]}"; exit 1 ;;
 esac
