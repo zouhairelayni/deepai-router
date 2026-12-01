@@ -1102,14 +1102,13 @@ const MAX_REQUEST_BYTES = parseInt(process.env.DEEPAI_MAX_REQUEST_BYTES || '0', 
 
 // --- Anti-degeneration sampling (optional) ---
 // Injects OpenAI-style frequency/presence penalties to reduce degenerate
-// repetition loops. Disabled by default so the router never alters the
-// upstream request unless explicitly asked (set DEEPAI_ANTI_DEGEN=1).
-const ANTI_DEGEN_ENABLED = ['1', 'true', 'yes', 'on'].includes(
-  String(process.env.DEEPAI_ANTI_DEGEN || '').toLowerCase(),
+// repetition loops. Enabled by default; set DEEPAI_ANTI_DEGEN=0 to disable.
+const ANTI_DEGEN_ENABLED = !['0', 'false', 'no', 'off'].includes(
+  String(process.env.DEEPAI_ANTI_DEGEN ?? '1').toLowerCase(),
 );
 const ANTI_DEGEN_DEFAULTS = {
-  frequency_penalty: Number.parseFloat(process.env.DEEPAI_FREQUENCY_PENALTY ?? '0.2'),
-  presence_penalty: Number.parseFloat(process.env.DEEPAI_PRESENCE_PENALTY ?? '0.1'),
+  frequency_penalty: Number.parseFloat(process.env.DEEPAI_FREQUENCY_PENALTY ?? '0.3'),
+  presence_penalty: Number.parseFloat(process.env.DEEPAI_PRESENCE_PENALTY ?? '0.15'),
 };
 
 function injectAntiDegenDefaults(body) {
@@ -1119,6 +1118,48 @@ function injectAntiDegenDefaults(body) {
     if (out[key] === undefined && Number.isFinite(value)) out[key] = value;
   }
   return out;
+}
+
+// --- Repetition detector (response-side safety net) ---
+// Catches degenerate loops even when upstream ignores sampling penalties.
+// Looks for a tail pattern repeated consecutively in the decoded stream text.
+function createRepetitionDetector({
+  minChars = Number.parseInt(process.env.DEEPAI_REPETITION_MIN_CHARS ?? '12', 10),
+  maxChars = Number.parseInt(process.env.DEEPAI_REPETITION_MAX_CHARS ?? '240', 10),
+  repeatThreshold = Number.parseInt(process.env.DEEPAI_REPETITION_THRESHOLD ?? '8', 10),
+  minTotalChars = Number.parseInt(process.env.DEEPAI_REPETITION_MIN_TOTAL ?? '240', 10),
+  windowChars = Number.parseInt(process.env.DEEPAI_REPETITION_WINDOW ?? '6000', 10),
+} = {}) {
+  let text = '';
+  let tripped = null;
+  return {
+    push(chunkText) {
+      if (tripped) return tripped;
+      text = (text + chunkText).slice(-windowChars);
+      const lenMax = Math.min(maxChars, Math.floor(text.length / repeatThreshold));
+      for (let len = minChars; len <= lenMax; len++) {
+        const pattern = text.slice(-len);
+        const effectiveThreshold = Math.max(repeatThreshold, Math.ceil(minTotalChars / len));
+        if (text.length < len * effectiveThreshold) continue;
+        let count = 1;
+        let pos = text.length - len * 2;
+        while (count < effectiveThreshold && pos >= 0) {
+          if (text.slice(pos, pos + len) === pattern) {
+            count++;
+            pos -= len;
+          } else {
+            break;
+          }
+        }
+        if (count >= effectiveThreshold) {
+          tripped = { pattern: pattern.slice(0, 120), count, len };
+          return tripped;
+        }
+      }
+      return null;
+    },
+    get tripped() { return tripped; },
+  };
 }
 
 function waitForDrainOrClose(res) {
@@ -1205,20 +1246,67 @@ app.post('/v1/chat/completions', async (req, res) => {
     });
 
     let tail = '';
+    const repetitionDetector = wantsStream ? createRepetitionDetector() : null;
+    let repetitionTripped = null;
     if (response.body) {
       for await (const chunk of response.body) {
-        if (!res.write(chunk)) await waitForDrainOrClose(res);
-        tail = (tail + Buffer.from(chunk).toString('utf8')).slice(-1500);
+        const chunkText = Buffer.from(chunk).toString('utf8');
+        tail = (tail + chunkText).slice(-1500);
+
+        // Response-side repetition guard: abort upstream if the model enters a loop.
+        if (repetitionDetector && !repetitionTripped) {
+          // Extract delta content/tool-call args from SSE lines for cleaner detection; fall back to raw chunk.
+          let deltaText = '';
+          for (const line of chunkText.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            const payload = line.slice(6).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(payload);
+              const delta = evt?.choices?.[0]?.delta;
+              if (typeof delta?.content === 'string' && delta.content) deltaText += delta.content;
+              if (Array.isArray(delta?.tool_calls)) {
+                for (const tc of delta.tool_calls) {
+                  const args = tc?.function?.arguments;
+                  if (typeof args === 'string' && args) deltaText += args;
+                }
+              }
+            } catch {}
+          }
+          const hit = repetitionDetector.push(deltaText || chunkText);
+          if (hit) {
+            repetitionTripped = hit;
+            console.warn(`[${rid}] Repetition detected: len=${hit.len} count>=${hit.count} pattern=${JSON.stringify(hit.pattern)}`);
+            // Forward what we have, then terminate cleanly so the client doesn't hang.
+            if (!res.writableEnded) {
+              if (!res.write(chunk)) await waitForDrainOrClose(res);
+              try {
+                res.write(`data: ${JSON.stringify({ error: { message: 'Upstream generation entered a repetition loop and was terminated by deepai-router.', type: 'repetition_detected', code: 'repetition_detected' } })}\n\n`);
+                res.write('data: [DONE]\n\n');
+              } catch {}
+            }
+            finished = true;
+            try { ac.abort(); } catch {}
+            try { res.end(); } catch {}
+            break;
+          }
+        }
+
+        if (!res.writableEnded) {
+          if (!res.write(chunk)) await waitForDrainOrClose(res);
+        }
       }
     }
-    finished = true;
-    res.end();
+    if (!res.writableEnded) {
+      finished = true;
+      res.end();
+    }
 
     // Diagnostics: why did generation stop? ("length" = cut off by output cap -> broken tool calls)
     const reasons = tail.match(/"finish_reason"\s*:\s*"([^"]+)"/g);
     const last = reasons ? reasons[reasons.length - 1].replace(/.*:\s*/, '') : 'n/a';
-    console.log(`[${rid}] Stream complete, finish_reason=${last}`);
-    if (wantsStream && !tail.includes('[DONE]')) {
+    console.log(`[${rid}] Stream complete, finish_reason=${last}${repetitionTripped ? ', terminated=repetition_detected' : ''}`);
+    if (wantsStream && !tail.includes('[DONE]') && !repetitionTripped) {
       console.warn(`[${rid}] WARNING: stream ended without [DONE]`);
     }
   } catch (e) {
